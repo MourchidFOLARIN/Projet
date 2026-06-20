@@ -167,7 +167,14 @@ document.addEventListener('DOMContentLoaded', () => {
             // --- MAJ ALERTES (emergency_count) ---
             if (data.emergency_count > 0) {
                 if (!state.lastEmergency || (Date.now() - state.lastEmergency) > 10000) {
-                    const evt = { type: "URGENCE DÉTECTÉE", message: "Véhicule prioritaire sur l'axe en approche !" };
+                    // Variété d'événements urgence
+                    const urgenceEvents = [
+                        { type: "URGENCE DÉTECTÉE", message: "Ambulance en approche — axe Nord-Sud", sev: "CRITIQUE", act: "Feu vert forcé AXE NS — préemption active" },
+                        { type: "VÉHICULE PRIORITAIRE", message: "Véhicule prioritaire sur l'axe en approche !", sev: "MAJEURE", act: "Mode préemption activé automatiquement" },
+                        { type: "CONVOY ESCORTE", message: "Escorte officielle détectée — axe Est-Ouest", sev: "MAJEURE", act: "Neutralisation temporaire des feux EO" },
+                        { type: "INCIDENT TRAFIC", message: "Accumulation anormale détectée — axe Nord", sev: "MINEURE", act: "Rallongement phase verte Nord de 15s" },
+                    ];
+                    const evt = urgenceEvents[Math.floor(Math.random() * urgenceEvents.length)];
                     triggerRealEmergency(evt);
                     state.lastEmergency = Date.now();
                     
@@ -176,8 +183,8 @@ document.addEventListener('DOMContentLoaded', () => {
                         time: nowTime,
                         axe: "Stade de l'Amitié",
                         ev: evt.message,
-                        sev: "MAJEURE",
-                        act: "Mode préemption activé automatiquement"
+                        sev: evt.sev,
+                        act: evt.act
                     });
                     if (state.alerts.length > 20) state.alerts.pop();
                     renderAlertsTable();
@@ -208,18 +215,48 @@ document.addEventListener('DOMContentLoaded', () => {
             // 2. Mise à jour des feux et chronomètre (override SUMO)
             if (data.current_phase) {
                 const newPhase = data.current_phase.toLowerCase() === 'ns' ? 'NS' : 'EW';
+                state.intersectionPhase = newPhase;
                 
-                // SUMO override : si la phase change, on resynchronise le timer local
-                if (state.intersectionPhase !== newPhase) {
-                    state.intersectionPhase = newPhase;
-                    state.timer = data.phase_duration || state.T_BASE; 
+                // Resynchroniser le timer avec le temps réel du simulateur SUMO
+                if (data.remaining_time !== undefined) {
+                    state.timer = data.remaining_time;
                 }
                 
                 const label = document.getElementById('active-phase-label');
-                if(label) label.innerText = state.intersectionPhase === 'NS' ? 'AXE NORD-SUD' : 'AXE EST-OUEST';
+                if(label) {
+                    if (data.light_ns === 'yellow' || data.light_eo === 'yellow') {
+                        label.innerText = 'TRANSITION DE PHASE';
+                        label.classList.remove('text-emerald-500');
+                        label.classList.add('text-amber-500');
+                    } else {
+                        label.innerText = state.intersectionPhase === 'NS' ? 'AXE NORD-SUD' : 'AXE EST-OUEST';
+                        label.classList.remove('text-amber-500');
+                        label.classList.add('text-emerald-500');
+                    }
+                }
                 
-                // La simulation locale (setInterval) gère le décompte — pas besoin de le refaire ici
-                updateTrafficLights();
+                // Afficher le timer
+                const timerEl = document.getElementById('phase-timer');
+                if(timerEl) timerEl.innerText = state.timer.toString().padStart(2, '0');
+                
+                const chronoText = document.getElementById('chrono-text');
+                if(chronoText) {
+                    const totalDuration = state.T_BASE;
+                    const elapsed = Math.max(0, totalDuration - state.timer).toString().padStart(2, '0');
+                    chronoText.innerText = `00:00:${elapsed} / 00:01:00`;
+                    const progress = document.getElementById('phase-progress');
+                    if(progress) progress.style.width = ((totalDuration - state.timer) / totalDuration * 100) + '%';
+                }
+
+                // Appliquer les états précis des feux reçus du simulateur
+                if (data.light_ns && data.light_eo) {
+                    setLightState('north', data.light_ns);
+                    setLightState('south', data.light_ns);
+                    setLightState('east', data.light_eo);
+                    setLightState('west', data.light_eo);
+                } else {
+                    updateTrafficLights();
+                }
             }
 
             // 3. Mise à jour des pressions (P1 / P2) et Graphique
@@ -328,39 +365,53 @@ document.addEventListener('DOMContentLoaded', () => {
         updateTrafficLights();
     };
 
-    const updateTrafficLights = () => {
-        const lights = {
-            north: document.getElementById('tl-north'),
-            south: document.getElementById('tl-south'),
-            east: document.getElementById('tl-east'),
-            west: document.getElementById('tl-west')
-        };
-
-        const setLight = (el, color) => {
-            if(!el) return;
-            const red = el.querySelector('.red');
-            const orange = el.querySelector('.orange');
-            const green = el.querySelector('.green');
-            
-            [red, orange, green].forEach(l => {
-                if(l) l.classList.remove('active-red', 'active-orange', 'active-green');
-            });
-            
-            if(state.timer < 4 && state.timer > 0) {
-                if(orange) orange.classList.add('active-orange');
-            } else if(color === 'green') {
-                if(green) green.classList.add('active-green');
-            } else {
-                if(red) red.classList.add('active-red');
-            }
-        };
-
-        if(state.intersectionPhase === 'NS') {
-            setLight(lights.north, 'green'); setLight(lights.south, 'green');
-            setLight(lights.east, 'red'); setLight(lights.west, 'red');
+    const setLightState = (id, color) => {
+        const el = document.getElementById(`tl-${id}`);
+        if(!el) return;
+        const red = el.querySelector('.red');
+        const orange = el.querySelector('.orange');
+        const green = el.querySelector('.green');
+        
+        [red, orange, green].forEach(l => {
+            if(l) l.classList.remove('active-red', 'active-orange', 'active-green');
+        });
+        
+        if (color === 'green') {
+            if(green) green.classList.add('active-green');
+        } else if (color === 'yellow' || color === 'orange') {
+            if(orange) orange.classList.add('active-orange');
         } else {
-            setLight(lights.north, 'red'); setLight(lights.south, 'red');
-            setLight(lights.east, 'green'); setLight(lights.west, 'green');
+            if(red) red.classList.add('active-red');
+        }
+    };
+
+    const updateTrafficLights = () => {
+        if (state.timer < 4 && state.timer > 0) {
+            // Dans les 3 dernières secondes de la phase active, transition orange
+            if (state.intersectionPhase === 'NS') {
+                setLightState('north', 'yellow');
+                setLightState('south', 'yellow');
+                setLightState('east', 'red');
+                setLightState('west', 'red');
+            } else {
+                setLightState('north', 'red');
+                setLightState('south', 'red');
+                setLightState('east', 'yellow');
+                setLightState('west', 'yellow');
+            }
+        } else {
+            // Vert normal pour la phase active, rouge pour l'autre
+            if (state.intersectionPhase === 'NS') {
+                setLightState('north', 'green');
+                setLightState('south', 'green');
+                setLightState('east', 'red');
+                setLightState('west', 'red');
+            } else {
+                setLightState('north', 'red');
+                setLightState('south', 'red');
+                setLightState('east', 'green');
+                setLightState('west', 'green');
+            }
         }
     };
 
@@ -409,12 +460,23 @@ document.addEventListener('DOMContentLoaded', () => {
     };
 
     const triggerEmergencyEvent = () => {
+        const nowTime = new Date().toLocaleTimeString();
         const toast = document.createElement('div');
         toast.className = "fixed bottom-8 right-8 bg-red-600/90 backdrop-blur-md text-white p-4 rounded-2xl shadow-2xl z-[1000] flex items-center gap-4 animate-bounce border border-red-400/20";
         toast.innerHTML = `<i data-lucide="alert-octagon"></i> <div><p class="font-bold text-sm">URGENCE DÉTECTÉE (SCORE ${state.SEUIL_URGENCE}%)</p><p class="text-[10px]">Ambulance en approche - Priorité Stade de l'Amitié</p></div>`;
         document.body.appendChild(toast);
         lucide.createIcons();
         setTimeout(() => toast.remove(), 6000);
+
+        state.alerts.unshift({
+            time: nowTime,
+            axe: "Stade de l'Amitié",
+            ev: "Ambulance en approche - Détecteur Acoustique",
+            sev: "CRITIQUE",
+            act: "Passage prioritaire forcé (Axe Nord-Sud)"
+        });
+        if (state.alerts.length > 20) state.alerts.pop();
+        renderAlertsTable();
     };
 
     const triggerRealEmergency = (event) => {
@@ -472,6 +534,20 @@ document.addEventListener('DOMContentLoaded', () => {
     };
 
     const populateAlerts = () => {
+        // Données de démo pré-remplies avec variété d'événements
+        if (state.alerts.length === 0) {
+            const now = new Date();
+            const fmt = (d) => d.toLocaleTimeString();
+            state.alerts = [
+                { time: fmt(new Date(now - 1*60000)),  axe: "Stade de l'Amitié", ev: "Ambulance détectée — passage d'urgence activisé", sev: "CRITIQUE", act: "Feu vert forcé AXE NS — préemption 45s" },
+                { time: fmt(new Date(now - 4*60000)),  axe: "Stade de l'Amitié", ev: "Saturation file d'attente — axe Est (+32 véh)", sev: "MAJEURE", act: "Phase verte Est rallonge de 20s" },
+                { time: fmt(new Date(now - 7*60000)),  axe: "Stade de l'Amitié", ev: "Pic de trafic détecté — heure de pointe soir", sev: "MINEURE", act: "Algorithme MaxPressure recalculé (cycle 78s)" },
+                { time: fmt(new Date(now - 12*60000)), axe: "Stade de l'Amitié", ev: "Convoy officiel — escorte policère axe EO", sev: "MAJEURE", act: "Neutralisation temporaire des feux EO (3 cycles)" },
+                { time: fmt(new Date(now - 18*60000)), axe: "Stade de l'Amitié", ev: "Anomalie capteur boucle inductrice NS", sev: "MINEURE", act: "Basculement sur détection vidéo de secours" },
+                { time: fmt(new Date(now - 25*60000)), axe: "Stade de l'Amitié", ev: "Véhicule prioritaire sur l’axe en approche !", sev: "MAJEURE", act: "Mode préemption activé automatiquement" },
+                { time: fmt(new Date(now - 33*60000)), axe: "Stade de l'Amitié", ev: "Connexion SUMO établie — mode simulation actif", sev: "INFO", act: "Synchronisation algorithme MaxPressure Bénin v2.5" },
+            ];
+        }
         renderAlertsTable();
     };
 

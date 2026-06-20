@@ -171,6 +171,26 @@ def collect_metrics(tl_id: str = 'stade') -> dict:
     current_phase  = get_phase_name(tl_id)
     p_ns, p_eo    = compute_pressure(tl_id)
 
+    # Calcul temps restant de la phase
+    try:
+        next_switch = traci.trafficlight.getNextSwitch(tl_id)
+        remaining_time = max(0, int(next_switch - sim_time))
+    except Exception:
+        remaining_time = 60
+
+    # État des feux tricolores (NS et EO)
+    try:
+        state_str = traci.trafficlight.getRedYellowGreenState(tl_id)
+        half = len(state_str) // 2
+        ns_state = state_str[:half].lower()
+        eo_state = state_str[half:].lower()
+        
+        light_ns = 'green' if 'g' in ns_state else ('yellow' if 'y' in ns_state else 'red')
+        light_eo = 'green' if 'g' in eo_state else ('yellow' if 'y' in eo_state else 'red')
+    except Exception:
+        light_ns = 'green' if current_phase == 'NS' else 'red'
+        light_eo = 'green' if current_phase == 'EO' else 'red'
+
     return {
         "sim_time":         round(sim_time, 1),
         "current_phase":    current_phase,
@@ -182,7 +202,10 @@ def collect_metrics(tl_id: str = 'stade') -> dict:
         "throughput":       throughput,
         "active_vehicles":  active_count,
         "motorcycles_count": motorcycles,
-        "emergency_count":  emergency
+        "emergency_count":  emergency,
+        "remaining_time":   remaining_time,
+        "light_ns":         light_ns,
+        "light_eo":         light_eo
     }
 
 
