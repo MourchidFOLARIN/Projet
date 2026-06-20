@@ -110,6 +110,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
         // Écoute des données SUMO en temps réel
         socket.on('traffic_update', (data) => {
+            state.lastTrafficUpdate = Date.now();
             
             // --- MAJ HISTORIQUE STATS ---
             const nowTime = new Date().toLocaleTimeString();
@@ -339,8 +340,12 @@ document.addEventListener('DOMContentLoaded', () => {
     };
 
     const updateIntersection = () => {
-        // Tourne en permanence (pas de garde sur currentScreen)
-        // pour que les feux soient prêts dès l'ouverture de l'écran
+        // Si SUMO est actif (mise à jour reçue il y a moins de 3 secondes),
+        // on ne fait rien car c'est le websocket de SUMO qui dicte le temps réel !
+        if (state.lastTrafficUpdate && (Date.now() - state.lastTrafficUpdate < 3000)) {
+            return;
+        }
+
         state.timer--;
         if(state.timer <= 0) {
             state.timer = state.T_BASE;
